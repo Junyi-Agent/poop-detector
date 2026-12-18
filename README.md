@@ -1,10 +1,51 @@
 # 💩 拉屎检测器
 
-macOS 菜单栏工具。谁往你的 agent 配置和 shell 配置里偷偷写东西，就弹通知告诉你，并且可以一键还原。
+Agent 的清理管家。谁往你的 agent 配置和 shell 配置里偷偷写东西，它告诉你并能一键还原；用久了堆起来的插件、Skill、MCP，它帮你找出来清掉。
 
-## 使用
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/checkup-dark.png">
+  <img alt="体检：意外改动、失效配置、低频使用，以及说明文件的写法问题" src="docs/screenshots/checkup-light.png" width="800">
+</picture>
 
-需要 macOS 26 或更新的系统。
+## 看图
+
+**有人改了配置，菜单栏马上知道。** 保留还是撤回，点一下。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-dark.png">
+  <img alt="菜单栏：两个来源改了配置，每个都能保留或撤回" src="docs/screenshots/menu-light.png" width="360">
+</picture>
+
+**改了哪几行，一眼看清。**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/feed-dark.png">
+  <img alt="动态：Other Tool 往 .zshrc 里加了两行" src="docs/screenshots/feed-light.png" width="800">
+</picture>
+
+**每次会话被塞了多少 token，哪些该删。** 每个 Skill 是谁装的、装在哪，也写在旁边。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/context-dark.png">
+  <img alt="上下文：按占用排序，标出建议移除的项；右边显示一个 Skill 是哪次会话创建的" src="docs/screenshots/context-light.png" width="800">
+</picture>
+
+**装着的所有东西都在这儿。** 停用、启用、删除，每一步都能撤销。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/inventory-dark.png">
+  <img alt="文件清单：一个已停用的插件，旁边是启用和删除按钮" src="docs/screenshots/inventory-light.png" width="800">
+</picture>
+
+<sub>截图里的插件、Skill 和来源都是编造的演示数据，用 `scripts/readme-shots.sh` 重新生成。</sub>
+
+## 安装
+
+需要 macOS 26 或更新的系统，Apple 芯片。
+
+到 [Releases](https://github.com/Junyi-Agent/poop-detector/releases) 下载压缩包，解压后把「拉屎检测器.app」拖进「应用程序」。这个版本没有做苹果公证，第一次打开请在访达里右键点它，选「打开」。
+
+也可以自己构建：
 
 ```sh
 ./scripts/build-app.sh
@@ -61,7 +102,7 @@ Agent 用得越久，配置越乱：装了不用的插件、卸载后留下的 h
 
 - **规则建议**：本地算，不联网。没把握的一律写「待评估」。
 - **让 Agent 分析**：调用你自己的 `claude -p` 或 `codex exec`，用你的额度。只发送名称、说明、路径和次数；Claude 不带任何工具，Codex 在只读沙盒里运行。
-- 只给卸载命令，不替你执行。
+- 每一行都能直接停用或删除，也可以复制卸载命令自己运行。
 
 统计不到的：非延迟加载的 MCP 工具定义、Codex 的 MCP 占用、hook 和状态栏的实际用处。
 
@@ -85,6 +126,7 @@ Agent 用得越久，配置越乱：装了不用的插件、卸载后留下的 h
 
 ```sh
 ./scripts/shots.sh /tmp/shots            # 截取所有页面，浅色和深色
+./scripts/readme-shots.sh               # 只用演示数据，刷新 README 里的截图
 swift test                              # 全部在临时 HOME 里跑
 .build/release/poopctl audit            # 只读体检
 POOP_HOME=/tmp/fake dist/拉屎检测器.app/Contents/MacOS/PoopDetector

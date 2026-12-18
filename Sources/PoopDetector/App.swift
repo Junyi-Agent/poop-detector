@@ -163,7 +163,9 @@ final class AppModel: ObservableObject {
         let home = env["POOP_HOME"] ?? NSHomeDirectory()
         let store = env["POOP_HOME"].map { $0 + "/Library/PoopDetector" } ?? home + "/Library/Application Support/PoopDetector"
         do {
-            let e = try Engine(home: home, storeDir: store, helperDir: env["POOP_HELPER_DIR"] ?? HelperPaths.dir)
+            // A sandbox home stays a sandbox: the machine-wide launch folders are not part of it.
+            let e = try Engine(home: home, storeDir: store, helperDir: env["POOP_HELPER_DIR"] ?? HelperPaths.dir,
+                               systemDirs: env["POOP_HOME"] != nil ? [] : nil)
             e.onUpdate = { s in Task { @MainActor in withAnimation(AppModel.motion) { AppModel.shared.snap = s } } }
             e.onPoop = { list in Self.notify(list) }
             engine = e

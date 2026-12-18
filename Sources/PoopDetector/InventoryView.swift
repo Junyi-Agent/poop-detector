@@ -201,7 +201,8 @@ struct InventoryView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("在 \(g.paths.count) 处").fontWeight(.semibold)
                         ForEach(g.paths, id: \.self) { p in
-                            Button(short(p)) { reveal(p) }.buttonStyle(.link).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle).help(p)
+                            Button { reveal(p) } label: { Text(short(p)).lineLimit(1).truncationMode(.middle) }
+                                .buttonStyle(.link).font(.callout.monospaced()).help(p)
                         }
                     }
                     removal(g)

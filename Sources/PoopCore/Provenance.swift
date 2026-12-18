@@ -84,7 +84,9 @@ public enum ProvenanceFinder {
     public static func createdBy(_ path: String, born: Date, home: String) -> CreatedBy? {
         let fm = FileManager.default
         let real = realPath(path)
-        let needles = Array(Set([path, real]))
+        // Agents often write ~/… rather than the full path.
+        let tilde = [path, real].compactMap { p in [home, realPath(home)].first { p.hasPrefix($0 + "/") }.map { "~" + p.dropFirst($0.count) } }
+        let needles = Array(Set([path, real] + tilde))
         let verbs = ["mkdir", "cat >", "Add File:", "\"Write\"", "cp ", "ln -s", "git clone", "mv ", "init_skill", "tee ", "rsync"]
         let calls = ["\"type\":\"custom_tool_call\"", "\"type\":\"function_call\"", "\"type\":\"tool_use\""]
         let installers = ["install-skill", "skill-installer", "skills add", "skill install", "plugin install"]

@@ -117,6 +117,28 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(b.snap.incidents.allSatisfy { $0.status == .kept })
     }
 
+    func testInventoryMarksLeftovers() throws {
+        put("tools/real hook.js", "x"); put("tools/mcp one", "x")
+        let gone = "/Applications/Not Installed \(UUID().uuidString).app/x.js"
+        put(".gemini/settings.json", """
+        {"hooks":{"Stop":[{"hooks":[{"command":"/bin/echo \\"\(gone)\\""},{"command":"/bin/sh \\"\(home)/tools/real hook.js\\" > /tmp/not-there.log"}]}]},
+         "mcpServers":{"ok":{"command":"\(home)/tools/mcp one","args":["--db","/no/such/data"]},"old":{"command":"/no/such/server"}}}
+        """)
+        put(".kimi/config.toml", "[[hooks]]\ncommand = '\"/bin/sh\" \"\(gone)\"'\n")
+        put(".config/opencode/opencode.json", #"{"plugin":["/no/such/plugin","npm-package"]}"#)
+        for d in [".snowflake/cortex/skills", ".tabnine/agent/skills"] {
+            try fm.createDirectory(atPath: home + "/" + d, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: home + "/" + d + "/lost", withDestinationPath: "../nowhere/lost")
+            try fm.createSymbolicLink(atPath: home + "/" + d + "/fine", withDestinationPath: home + "/.claude/skills/mine")
+        }
+        let dead = try engine().0.inventory().filter { !$0.dead.isEmpty }
+        // Six planted here, plus the fixture's own hook for a tool that was never installed.
+        XCTAssertEqual(dead.reduce(0) { $0 + $1.dead.count }, 7, dead.map { "\($0.summary) \($0.dead)" }.joined(separator: "\n"))
+        XCTAssertEqual(dead.first { $0.summary == "lost" }?.paths.count, 2, "both nested homes are covered")
+        XCTAssertFalse(dead.contains { $0.summary.contains("real hook") || $0.summary.contains("MCP ok") || $0.summary == "fine" })
+        XCTAssertEqual(dead.filter { $0.dead.values.contains(gone) }.count, 2)
+    }
+
     /// One file written twice: the group must unwind newest first and come back oldest first.
     func testRevertAndRestoreSameFileWrittenTwice() throws {
         let (e, b) = try engine()

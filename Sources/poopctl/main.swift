@@ -14,11 +14,14 @@ case "audit":
     let e = try Engine(home: home, storeDir: storeDir)
     e.start(watch: false)
     var last: PoopCore.Category?
-    for g in e.inventory() {
+    let all = e.inventory()
+    for g in all where !args.contains("--dead") || !g.dead.isEmpty {
         if g.category != last { print("\n== \(g.category.title)"); last = g.category }
         let place = g.paths.count == 1 ? g.paths[0].replacingOccurrences(of: home, with: "~") : "\(g.paths.count) 处"
-        print("  \(g.summary)  [\(place)]" + (g.source.map { "  来源: \($0)" } ?? ""))
+        print("  \(g.summary)  [\(place)]" + (g.source.map { "  来源: \($0)" } ?? "")
+            + (g.dead.isEmpty ? "" : "  失效\(g.dead.count < g.paths.count ? " \(g.dead.count) 处" : "")，找不到 \(g.dead.values.sorted()[0].replacingOccurrences(of: home, with: "~"))"))
     }
+    print("\n失效：\(all.filter { !$0.dead.isEmpty }.count) 项，共 \(all.reduce(0) { $0 + $1.dead.count }) 处")
     FileHandle.standardError.write(Data(String(format: "\n用时 %.2fs\n", Date().timeIntervalSince(t0)).utf8))
     if temp { try? FileManager.default.removeItem(atPath: storeDir) }
 case "watch":
@@ -55,5 +58,5 @@ case "doctor":
     if let advice { print("\n\(advice.by.title)：\(advice.summary)") }
     FileHandle.standardError.write(Data(String(format: "\n统计用时 %.1fs\n", took).utf8))
 default:
-    print("用法: poopctl audit | watch | doctor [--days N] [--ask claude|codex] [--home DIR] [--store DIR]")
+    print("用法: poopctl audit [--dead] | watch | doctor [--days N] [--ask claude|codex] [--home DIR] [--store DIR]")
 }

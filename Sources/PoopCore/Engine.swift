@@ -521,13 +521,18 @@ public final class Engine: @unchecked Sendable {
     public func inventory() -> [InventoryGroup] {
         queue.sync {
             var groups: [String: InventoryGroup] = [:]
-            func add(_ c: Category, _ summary: String, _ source: String?, _ path: String) {
-                groups[c.rawValue + summary, default: InventoryGroup(category: c, summary: summary, source: source, paths: [])].paths.append(path)
+            func add(_ c: Category, _ summary: String, _ source: String?, _ path: String, missing: String? = nil) {
+                let key = c.rawValue + summary
+                groups[key, default: InventoryGroup(category: c, summary: summary, source: source, paths: [])].paths.append(path)
+                if let missing { groups[key]!.dead[path] = missing }
             }
             for (path, s) in saved.baseline {
                 guard let t = rules.target(for: path) else { continue }
-                for i in s.items { add(i.category, i.summary, Culprit.clue(i.evidence), path) }
-                for (name, e) in s.entries { add(t.category, name, e.link.flatMap(Culprit.appName), path) }
+                for i in s.items { add(i.category, i.summary, Culprit.clue(i.evidence), path, missing: Liveness.missing(i, home: rules.home)) }
+                for (name, e) in s.entries {
+                    let p = path + "/" + name
+                    add(t.category, name, e.link.flatMap(Culprit.appName), path, missing: isSymlink(p) && Liveness.gone(p) ? e.link : nil)
+                }
                 if t.kind == .text, s.exists, t.category == .prompt, text(s).contains(where: { !$0.isEmpty }) {
                     add(.prompt, (path as NSString).lastPathComponent, nil, path)
                 }

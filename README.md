@@ -28,6 +28,8 @@ cp -R "dist/拉屎检测器.app" /Applications/ && open "/Applications/拉屎检
 
 agent 目录按名字规则识别：`~/.xxx`、`~/.config/xxx` 以及少数嵌套位置，新冒出来的也算。规则在 `Sources/PoopCore/Targets.swift`。
 
+「文件清单」会标出**失效**的残留：链接断了，或者 hook、MCP 要运行的程序已经不在。命令行用 `poopctl audit --dead`。
+
 JSON/TOML 按内容比较，只有 hook、MCP、插件、环境变量变了才报；改主题、换模型、刷新状态不会吵你。读取不监控。
 
 ## 界面

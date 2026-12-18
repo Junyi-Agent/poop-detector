@@ -70,6 +70,8 @@ public struct InventoryGroup: Identifiable, Sendable {
     public var summary: String
     public var source: String?
     public var paths: [String]
+    /// Places where it no longer works, with what is missing there.
+    public var dead: [String: String] = [:]
     public var id: String { category.rawValue + summary }
 }
 

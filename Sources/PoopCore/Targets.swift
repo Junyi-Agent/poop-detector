@@ -32,7 +32,7 @@ public struct Target: Hashable, Sendable {
 /// and the app agree without sharing state.
 public struct TargetRules: Sendable {
     /// Bump when coverage grows, so newly covered old files are absorbed instead of reported.
-    public static let version = 1
+    public static let version = 2
 
     public let home: String
     public let systemDirs: [String]
@@ -76,6 +76,7 @@ public struct TargetRules: Sendable {
     /// Agent homes nested deeper than one level, relative to $HOME.
     static let nestedHomes = [
         ".codeium/windsurf", ".pi/agent", ".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/config",
+        ".snowflake/cortex", ".tabnine/agent",
     ]
 
     /// Exact extra paths, relative to $HOME.

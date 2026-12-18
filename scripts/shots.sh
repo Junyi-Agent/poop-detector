@@ -23,6 +23,9 @@ exe="$app/Contents/MacOS/PoopDetector"
 H="$T/demo"; mkdir -p "$H/.claude/skills/mine" "$H/.codex"
 echo 'export A=1' > "$H/.zshrc"; echo mine > "$H/.claude/skills/mine/SKILL.md"
 echo '{"model":"opus"}' > "$H/.claude/settings.json"; echo 'model = "x"' > "$H/.codex/config.toml"
+printf '# Rules\n- IMPORTANT: use pnpm, NEVER npm\n- Use tabs\n- ALWAYS run the full test suite after every change\n- Run only the tests related to your change\n- You MUST keep functions short\n- If in doubt, use the search tool\n' > "$H/.claude/CLAUDE.md"
+mkdir -p "$H/.gemini"; printf '{"mcpServers": {"apple-notes": {"command": "bun", "args": ["%s/mcp-apple-notes/index.ts"]}}}\n' "$H" > "$H/.gemini/settings.json"
+mkdir -p "$H/.claude/skills/helper"; printf -- '---\nname: helper\ndescription: I can help you with files\n---\n<!-- Installed by "helper-kit setup". Remove it with "helper-kit remove". -->\nUse it.\n' > "$H/.claude/skills/helper/SKILL.md"
 POOP_HOME=$H POOP_HELPER_DIR=$T/h1 "$exe" >/dev/null 2>&1 & pid=$!
 for _ in $(seq 100); do [ -f "$H/Library/PoopDetector/state.json" ] && break; sleep 0.1; done
 python3 -I - "$H" > "$T/es.jsonl" <<'P'

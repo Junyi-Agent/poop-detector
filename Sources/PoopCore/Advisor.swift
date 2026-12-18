@@ -31,10 +31,10 @@ public enum Advisor {
         你在帮用户精简 AI 编程 Agent 的上下文。下面是过去 \(r.days) 天的统计，每一项都会在每次会话里占用 tokens_per_session 个 token。
         会话总数：\(r.sessions.map { "\($0.key.rawValue) \($0.value)" }.sorted().joined(separator: "，"))。今天是 \(day.string(from: r.made))。
 
-        对每一项给出 remove（建议卸载）、watch（再观察）或 keep（保留），并用一句中文说明理由。要求：
+        对每一项给出 remove（建议移除）、watch（再观察）或 keep（保留），并用一句中文说明理由。要求：
         - 综合占用、调用次数、最近使用时间，以及几项之间的功能是否重复。功能重复的，说明留哪个。
         - rule_verdict 是简单规则的结论，可以不同意。
-        - 缺少 tokens_per_session 表示没有记录，不等于零。只含 hook 的插件没有调用次数，不要只因为次数为零就建议卸载。
+        - 缺少 tokens_per_session 表示没有记录，不等于零。只含 hook 的插件没有调用次数，不要只因为次数为零就建议移除。
         - type 为 prompt 的是用户自己写的说明文件，只能 keep 或 watch。
         - 理由要引用具体数字，不要编造数据里没有的事。id 原样返回。
         - summary 用两三句话说清最值得先处理什么、大约能省多少 token。
@@ -47,13 +47,19 @@ public enum Advisor {
     }
 
     public static func ask(_ agent: AgentKind, about report: DoctorReport, timeout: TimeInterval = 300) throws -> Advice {
+        let parsed = try invoke(agent, prompt: prompt(report), schema: schema, timeout: timeout)
+        guard let advice = decode(parsed, agent, report) else { throw PoopError("\(agent.title) 没有给出可用的结果") }
+        return advice
+    }
+
+    /// Runs the agent's CLI headless, with no tools, and returns its JSON answer.
+    static func invoke(_ agent: AgentKind, prompt: String, schema: String, timeout: TimeInterval) throws -> [String: Any] {
         let fm = FileManager.default
         let dir = NSTemporaryDirectory() + "poop-advice-" + UUID().uuidString
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(atPath: dir) }
-        try Data(prompt(report).utf8).write(to: URL(fileURLWithPath: dir + "/prompt"))
+        try Data(prompt.utf8).write(to: URL(fileURLWithPath: dir + "/prompt"))
         try Data(schema.utf8).write(to: URL(fileURLWithPath: dir + "/schema.json"))
-
         let args: [String] = switch agent {
         case .claude: ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
                        "--output-format", "json", "--json-schema", schema]
@@ -80,11 +86,11 @@ public enum Advisor {
 
         func text(_ n: String) -> String { (fm.contents(atPath: dir + "/" + n)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
         let parsed = agent == .claude ? claudeAnswer(text("stdout")) : object(text("answer"))
-        guard p.terminationStatus == 0, let parsed, let advice = decode(parsed, agent, report) else {
+        guard p.terminationStatus == 0, let parsed else {
             let why = (text("stderr") + " " + text("stdout")).trimmingCharacters(in: .whitespacesAndNewlines)
             throw PoopError("\(agent.title) 没有给出可用的结果：\(Redact.text(String(why.suffix(400))))")
         }
-        return advice
+        return parsed
     }
 
     private static func object(_ s: String) -> [String: Any]? { try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [String: Any] }

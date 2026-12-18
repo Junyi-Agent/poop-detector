@@ -8,6 +8,7 @@ public struct ConfigItem: Codable, Hashable, Sendable {
     public var digest: String    // full value, hashed
     public var keyPath: [String] // JSON key path, or [toml item name]
     public var evidence: String  // text used to guess the source, redacted
+    public var off: Bool? = nil  // switched off in place (a plugin set to false, a Codex block with enabled = false)
 }
 
 public enum ConfigParser {
@@ -46,8 +47,9 @@ public enum ConfigParser {
             }
         }
         for (name, on) in root["enabledPlugins"] as? [String: Any] ?? [:] {
-            let state = (on as? Bool) == false ? "（停用）" : ""
-            out.append(item(.plugin, "plugin:" + name, "插件 \(name)\(state)", on, ["enabledPlugins"]))
+            var i = item(.plugin, "plugin:" + name, "插件 \(name)", on, ["enabledPlugins"])
+            i.off = (on as? Bool) == false
+            out.append(i)
         }
         for (name, v) in root["extraKnownMarketplaces"] as? [String: Any] ?? [:] {
             out.append(item(.plugin, "market:" + name, "插件市场 \(name)", v, ["extraKnownMarketplaces"]))
@@ -179,8 +181,10 @@ public enum ConfigParser {
         }
         return bodies.values.map { b, body in
             let cmd = body.components(separatedBy: "\n").first { $0.hasPrefix("command") || $0.hasPrefix("url") || $0.hasPrefix("notify") } ?? ""
+            let off = body.components(separatedBy: "\n").contains { $0.range(of: #"^enabled\s*=\s*false"#, options: .regularExpression) != nil }
             return ConfigItem(category: b.category, id: b.id, summary: cmd.isEmpty ? b.label : "\(b.label) → \(Redact.text(cmd))",
-                              digest: sha(Data(body.utf8)), keyPath: [b.id], evidence: Redact.text(b.label + " " + cmd))
+                              digest: sha(Data(body.utf8)), keyPath: [b.id], evidence: Redact.text(b.label + " " + cmd),
+                              off: off ? true : (b.id.hasPrefix("plugin:") || b.id.hasPrefix("mcp:") ? false : nil))
         }
     }
 

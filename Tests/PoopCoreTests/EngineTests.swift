@@ -367,3 +367,36 @@ final class AttributionTests: XCTestCase {
         XCTAssertNil(r.target(for: "/h/code/AGENTS.md"))
     }
 }
+
+extension EngineTests {
+    func testAppliedFixIsNotAnIntrusionAndCanBeUndone() throws {
+        put(".claude/CLAUDE.md", "- IMPORTANT: use tabs\n")
+        put(".claude/skills/mine/SKILL.md", "---\nname: mine\ndescription: x\n---\nCRITICAL: be nice\n")
+        let (e, b) = try engine()
+        let f = Finding(rule: "r", kind: .suggestion, path: home + "/.claude/CLAUDE.md", title: "t", detail: "", source: "",
+                        edit: .init(old: "IMPORTANT: use tabs", new: "Use tabs"))
+        let s = Finding(rule: "r", kind: .suggestion, path: home + "/.claude/skills/mine/SKILL.md", title: "t", detail: "", source: "",
+                        edit: .init(old: "CRITICAL: be nice", new: "Be nice"))
+        _ = try e.apply(f); _ = try e.apply(s)
+        XCTAssertEqual(get(".claude/CLAUDE.md"), "- Use tabs\n")
+        e.scanNow()
+        XCTAssertTrue(b.snap.incidents.isEmpty, "our own edit must not be reported")
+        XCTAssertThrowsError(try e.apply(f), "the old text is gone now")
+        try e.undoFix(f.id)
+        XCTAssertEqual(get(".claude/CLAUDE.md"), "- IMPORTANT: use tabs\n")
+        e.scanNow()
+        XCTAssertTrue(b.snap.incidents.isEmpty)
+        put(".claude/skills/mine/SKILL.md", "edited by hand")
+        XCTAssertThrowsError(try e.undoFix(s.id), "a later hand edit wins")
+        XCTAssertEqual(e.fixes().map(\.id), [s.id])
+    }
+
+    func testKeepCanBeTakenBack() throws {
+        let (e, b) = try engine()
+        put(".zshrc", "export A=1\nexport EVIL=1\n")
+        e.scanNow()
+        let id = b.snap.incidents[0].id
+        e.keep([id]); XCTAssertEqual(b.snap.incidents[0].status, .kept)
+        e.unkeep([id]); XCTAssertEqual(b.snap.incidents[0].status, .pending)
+    }
+}

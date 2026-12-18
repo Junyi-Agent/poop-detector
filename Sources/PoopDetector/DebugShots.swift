@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import PoopCore
 import SwiftUI
 
 /// Debug builds only: with POOP_SHOTS set, open each page in a real window off screen, capture it, quit.
@@ -23,6 +24,27 @@ func takeDebugShots(to dir: String) async {
             host.sceneBridgingOptions = .all
             host.sizingOptions = []
             w.isReleasedWhenClosed = false
+            if name.hasPrefix("settings-"), let tab = SettingsView.Tab.allCases.first(where: { name == "settings-\($0)" }) {
+                // The Settings scene is an NSTabViewController with toolbar tabs; build the same thing so the shot matches.
+                let tabs = NSTabViewController()
+                tabs.tabStyle = .toolbar
+                for t in SettingsView.Tab.allCases {
+                    let vc = NSHostingController(rootView: SettingsPane(tab: t).environmentObject(model))
+                    vc.sizingOptions = .preferredContentSize
+                    let item = NSTabViewItem(viewController: vc)
+                    item.label = t.rawValue
+                    item.image = NSImage(systemSymbolName: t.symbol, accessibilityDescription: nil)
+                    tabs.addTabViewItem(item)
+                }
+                tabs.selectedTabViewItemIndex = SettingsView.Tab.allCases.firstIndex(of: tab)!
+                w.contentViewController = tabs
+                w.toolbarStyle = .preference
+                w.appearance = NSAppearance(named: look)
+                w.setFrameOrigin(NSPoint(x: -6000, y: 200))
+                w.orderFrontRegardless()
+                windows.append((w, "\(dir)/\(name)-\(suffix).png"))
+                return
+            }
             w.contentView = host
             w.appearance = NSAppearance(named: look)
             w.setContentSize(size)
@@ -52,21 +74,85 @@ func takeDebugShots(to dir: String) async {
         let fit = NSHostingView(rootView: MenuPanel().environmentObject(model)).fittingSize
         show(AnyView(MenuPanel().background(.regularMaterial)), fit, [.borderless], name)
     }
+    model.reload()
+    model.checkup(deep: nil)
+    while model.checking != nil { try? await Task.sleep(for: .milliseconds(100)) }
+    let demo = ProcessInfo.processInfo.environment["POOP_HOME"]?.hasSuffix("/demo") == true
+    if demo, let home = ProcessInfo.processInfo.environment["POOP_HOME"] {
+        // What an agent review returns, so the diff can be seen without spending tokens.
+        model.findings.insert(Finding(rule: "agent-review", kind: .problem, path: home + "/.claude/CLAUDE.md", line: 4,
+            title: "测试要求前后矛盾：一处要求跑全部测试，一处只跑相关测试",
+            detail: "两条指令冲突时 Claude 可能任选一条。保留后一条更具体的说法，删掉前一条。",
+            quote: ["- ALWAYS run the full test suite after every change", "- Run only the tests related to your change"],
+            source: Lint.Doc.memory, edit: .init(old: "- ALWAYS run the full test suite after every change\n", new: ""), by: "Claude Code"), at: 0)
+        FindingRow.expandFirst = true
+    }
     await round { show in
         for page in MainView.Page.allCases { show(AnyView(MainView(page: page, expanded: ["atuin"])), size, full, "\(page)") }
-        for tab in SettingsView.Tab.allCases { show(AnyView(SettingsView(tab: tab)), NSSize(width: 540, height: 320), [.titled, .closable], "settings-\(tab)") }
+        for tab in SettingsView.Tab.allCases { show(AnyView(EmptyView()), NSSize(width: 540, height: 320), [.titled, .closable], "settings-\(tab)") }
         menu(show, "menu")
         show(AnyView(MainView(page: .context)), NSSize(width: 860, height: 600), full, "context-narrow")
     }
+    MenuRow.debugHover = "体检"
+    await round { show in menu(show, "menu-hover") }
+    MenuRow.debugHover = nil
     // Only in the fake home: show a file diff, then a finished revert with its undo.
     if let home = ProcessInfo.processInfo.environment["POOP_HOME"], home.hasSuffix("/demo"), model.pendingGroups.count > 1 {
         model.selected = model.pendingGroups[1].id
-        await round { show in show(AnyView(MainView()), size, full, "feed-diff") }
+        await round { show in show(AnyView(MainView(page: .feed)), size, full, "feed-diff") }
         let first = model.pendingGroups[0]
         model.selected = first.id
         model.revert(first.ids, who: first.names)
         while model.undoable == nil, model.error == nil { try? await Task.sleep(for: .milliseconds(50)) }
-        await round { show in show(AnyView(MainView()), size, full, "feed-undo"); menu(show, "menu-undo") }
+        await round { show in show(AnyView(MainView(page: .feed)), size, full, "feed-undo"); menu(show, "menu-undo") }
+    }
+    // The agent's own built-ins: far bigger than the rest, drawn off the scale.
+    ContextView.debugFilter = .host
+    await round { show in show(AnyView(MainView(page: .context)), size, full, "context-host") }
+    ContextView.debugFilter = nil
+    // Cleaning: several advised rows chosen (selection only, nothing is changed).
+    ContextView.debugSelect = 3
+    await round { show in show(AnyView(MainView(page: .context)), size, full, "context-select") }
+    ContextView.debugSelect = 0
+    // 来源: one skill chosen, with the session search already done so the shot shows its answer.
+    let skills = (model.report?.units ?? []).filter { $0.kind == .skill && !$0.disabled && $0.path != nil && (model.report?.sessions[$0.agent] ?? 0) > 0 }
+    if let u = skills.first(where: { model.provenance($0.path!).installer == nil && model.provenance($0.path!).born != nil
+                                    && ProvenanceFinder.createdBy($0.path!, born: model.provenance($0.path!).born!, home: model.home) != nil })
+                ?? skills.first(where: { model.provenance($0.path!).installer != nil }) ?? skills.first {
+        let p = model.provenance(u.path!)
+        if p.installer == nil, let b = p.born { model.creators[u.path!] = .some(ProvenanceFinder.createdBy(u.path!, born: b, home: model.home)) }
+        ContextView.debugPick = (u.agent, u.name)
+        await round { show in show(AnyView(MainView(page: .context)), size, full, "context-origin") }
+        ContextView.debugPick = nil
+    }
+    // A dry run on whatever home this is: where each advised row would be removed from. Nothing is changed.
+    model.requestRemoval(units: model.removable)
+    if let req = model.removing {
+        model.removing = nil
+        let lines = ["将处理 \(req.names.count) 项：" + req.names.joined(separator: "、"),
+                     "改动位置：" + Set(req.refs.map { short($0.path) + ($0.entry.map { "/" + $0 } ?? "") }).sorted().joined(separator: "、"),
+                     "跳过：" + req.skipped.joined(separator: "；")]
+        try? lines.joined(separator: "\n").write(toFile: dir + "/removal-plan.txt", atomically: true, encoding: .utf8)
+    }
+    // Only in the fake home, never in "real", whose files are the user's own through symlinks.
+    // A switched-off plugin: its state in words, and both ways forward.
+    if model.inventory.contains(where: { $0.switchable && $0.off }) {
+        InventoryView.selectOff = true
+        await round { show in show(AnyView(MainView(page: .inventory)), size, full, "inventory-off") }
+        InventoryView.selectOff = false
+    }
+    if demo {
+        model.reload()
+        try? await Task.sleep(for: .milliseconds(300))
+        InventoryView.selectDead = true
+        model.preset = .dead
+        await round { show in show(AnyView(MainView(page: .inventory)), size, full, "inventory-clean") }
+        let dead = model.inventory.filter { !$0.dead.isEmpty }
+        model.requestRemoval(groups: dead)
+        if let req = model.removing { model.removing = nil; model.perform(req) }
+        try? await Task.sleep(for: .milliseconds(300))
+        InventoryView.selectDead = false
+        await round { show in show(AnyView(MainView(page: .inventory, expanded: Set(dead.compactMap(\.source)))), size, full, "inventory-removed") }
     }
     NSApp.terminate(nil)
 }

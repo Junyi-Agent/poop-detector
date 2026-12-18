@@ -36,8 +36,8 @@ struct MenuLabel: View {
         Group {
             if case .failed = model.phase { Image(systemName: "exclamationmark.triangle").accessibilityLabel("拉屎检测器没能启动") }
             else if !model.ready { Image(nsImage: PoopMark.menuIcon).accessibilityLabel("拉屎检测器，正在启动") }
-            else if model.pendingGroups.isEmpty { Image(nsImage: PoopMark.menuIcon).accessibilityLabel("拉屎检测器，目前很干净") }
-            else { Text("💩 \(model.pendingGroups.count)").accessibilityLabel("\(model.pendingGroups.count) 个来源拉了屎") }
+            else if model.pendingGroups.isEmpty { Image(nsImage: PoopMark.menuIcon).accessibilityLabel("拉屎检测器，没有待处理的改动") }
+            else { Text("💩 \(model.pendingGroups.count)").accessibilityLabel("\(model.pendingGroups.count) 个来源改了配置") }
         }
             .task {
                 model.showWindow = { openWindow(id: "main") }
@@ -56,8 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         center.setNotificationCategories([UNNotificationCategory(
             identifier: "poop",
-            actions: [UNNotificationAction(identifier: "revert", title: "铲掉"),
-                      UNNotificationAction(identifier: "keep", title: "留着")],
+            actions: [UNNotificationAction(identifier: "revert", title: "撤回"),
+                      UNNotificationAction(identifier: "keep", title: "保留")],
             intentIdentifiers: [])])
         if ProcessInfo.processInfo.environment["POOP_HOME"] == nil { center.requestAuthorization(options: [.alert, .sound]) { _, _ in } }
         Task { @MainActor in AppModel.shared.start() }
@@ -85,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
+    /// One curve for every state change; none at all with Reduce Motion, where things simply appear.
+    static var motion: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .smooth(duration: 0.3) }
 
     @Published var snap = Snapshot()
     @Published var inventory: [InventoryGroup] = []
@@ -104,6 +106,7 @@ final class AppModel: ObservableObject {
     @Published var asking: AgentKind?
     private(set) var engine: Engine?
     private var doctor: Doctor?
+    var doctorRef: Doctor? { doctor }
     private var adviceFile = ""
     var showWindow: (() -> Void)?
 
@@ -111,16 +114,44 @@ final class AppModel: ObservableObject {
     @Published var selected: UUID?
     /// Counts requests to show the feed, so asking for the same story twice still works.
     @Published private(set) var jump = 0
-    func show(_ id: UUID?) { selected = id; jump += 1; openWindow() }
+    private(set) var jumpTo = MainView.Page.feed
+    func show(_ id: UUID?) { selected = id; jumpTo = .feed; jump += 1; openWindow() }
+    func open(_ p: MainView.Page) { jumpTo = p; jump += 1; openWindow() }
 
-    private struct Undo { var ids: [UUID]; var who: String; var at = Date() }
-    @Published private var lastRevert: Undo?
-    /// Only what is still reverted right now, and only while it is fresh.
-    var undoable: (ids: [UUID], who: String)? {
-        guard let u = lastRevert, Date().timeIntervalSince(u.at) < 600 else { return nil }
-        let ids = snap.incidents.filter { u.ids.contains($0.id) && $0.status.isReverted }.map(\.id)
-        return ids.isEmpty ? nil : (ids, u.who)
+    struct Undo { var ids: [UUID]; var who: String; var kept = false; var at = Date() }
+    @Published private var lastAction: Undo?
+    /// The last 撤回 or 保留, while it still stands and is fresh.
+    var undoable: Undo? {
+        guard var u = lastAction, Date().timeIntervalSince(u.at) < 600 else { return nil }
+        u.ids = snap.incidents.filter { u.ids.contains($0.id) && (u.kept ? $0.status == .kept : $0.status.isReverted) }.map(\.id)
+        return u.ids.isEmpty ? nil : u
     }
+    func undo(_ u: Undo) {
+        if u.kept { let e = engine; Task.detached { e?.unkeep(u.ids) } } else { restore(u.ids) }
+        lastAction = nil
+    }
+
+    // 体检
+    enum Preset { case dead, remove }
+    /// A page to open with a filter already set, consumed by that page.
+    @Published var preset: Preset?
+    @Published var presetAgent: AgentKind?
+    @Published var findings: [Finding] = []
+    @Published var fixes: [Engine.FixRecord] = []
+    @Published var checking: String?
+    @Published var deepPlan: Review.Plan?
+    @Published var checkups: [Checkup] = []
+    @Published var dismissed: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "dismissed") ?? []) {
+        didSet { UserDefaults.standard.set(Array(dismissed), forKey: "dismissed") }
+    }
+    var checkupFile = ""
+    // 清理
+    @Published var removing: RemovalRequest?
+    @Published var lastRemoval: Engine.RemovalRecord?
+    var removedUnits: [UUID: [String]] = [:]
+    // 来源：quick checks per skill folder, and the slow session search once asked for
+    var provenances: [String: Provenance] = [:]
+    var creators: [String: CreatedBy?] = [:]
     var groups: [IncidentGroup] { IncidentGroup.make(snap.incidents) }
     var pendingGroups: [IncidentGroup] { groups.filter { $0.status == .pending } }
 
@@ -133,11 +164,16 @@ final class AppModel: ObservableObject {
         let store = env["POOP_HOME"].map { $0 + "/Library/PoopDetector" } ?? home + "/Library/Application Support/PoopDetector"
         do {
             let e = try Engine(home: home, storeDir: store, helperDir: env["POOP_HELPER_DIR"] ?? HelperPaths.dir)
-            e.onUpdate = { s in Task { @MainActor in AppModel.shared.snap = s } }
+            e.onUpdate = { s in Task { @MainActor in withAnimation(AppModel.motion) { AppModel.shared.snap = s } } }
             e.onPoop = { list in Self.notify(list) }
             engine = e
             doctor = Doctor(home: home, cachePath: store + "/usage-cache.json")
             adviceFile = store + "/advice.json"
+            checkupFile = store + "/checkups.json"
+            checkups = FileManager.default.contents(atPath: checkupFile).flatMap { try? JSONDecoder().decode([Checkup].self, from: $0) } ?? []
+            fixes = e.fixes()
+            // The last check's findings, so a relaunch never reads as "clean" just because nothing was checked yet.
+            findings = FileManager.default.contents(atPath: store + "/findings.json").flatMap { try? JSONDecoder().decode([Finding].self, from: $0) } ?? []
             advice = FileManager.default.contents(atPath: adviceFile).flatMap { try? JSONDecoder().decode(Advice.self, from: $0) }
             error = e.warning
             Task.detached {
@@ -153,7 +189,7 @@ final class AppModel: ObservableObject {
         let groups = IncidentGroup.make(list)
         let who = groups.map(\.who).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let content = UNMutableNotificationContent()
-        content.title = auto ? "已自动铲掉 \(who.joined(separator: "、")) 的屎" : "💩 \(who.prefix(2).joined(separator: "、"))\(who.count > 2 ? " 等" : "") 拉屎了"
+        content.title = auto ? "已自动撤回 \(who.joined(separator: "、")) 的改动" : "\(who.prefix(2).joined(separator: "、"))\(who.count > 2 ? " 等" : "") 改了 Agent 配置"
         content.body = groups.prefix(3).map(\.headline).joined(separator: "\n") + (groups.count > 3 ? "\n另有 \(groups.count - 3) 条，点开查看" : "")
         content.sound = .default
         // The buttons act on everything in the notification, so they only appear when all of it is shown.
@@ -177,7 +213,7 @@ final class AppModel: ObservableObject {
             let r = doctor.run { done, total in
                 if done % 50 == 0 { Task { @MainActor in if self.scanning != nil { self.scanning = "正在读取历史会话 \(done)/\(total)" } } }
             }
-            await MainActor.run { self.report = r; self.scanning = nil }
+            await MainActor.run { self.provenances = [:]; self.report = r; self.scanning = nil }
         }
     }
 
@@ -207,12 +243,12 @@ final class AppModel: ObservableObject {
 
     func copy(_ s: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string) }
 
-    func revert(_ ids: [UUID], who: String, failed: String = "没能铲掉") {
+    func revert(_ ids: [UUID], who: String, failed: String = "没能撤回") {
         guard let e = engine else { return }
         Task.detached {
             let out = e.revert(ids)
             await MainActor.run {
-                if !out.done.isEmpty { self.lastRevert = Undo(ids: out.done, who: who) }
+                if !out.done.isEmpty { self.lastAction = Undo(ids: out.done, who: who) }
                 self.finish(out, failed)
             }
         }
@@ -225,7 +261,11 @@ final class AppModel: ObservableObject {
         if !out.errors.isEmpty { error = title + "\n" + out.errors.joined(separator: "\n"); openWindow() }
         reload()
     }
-    func keep(_ ids: [UUID]) { let e = engine; Task.detached { e?.keep(ids) } }
+    func keep(_ ids: [UUID], who: String = "") {
+        let e = engine
+        lastAction = Undo(ids: ids, who: who, kept: true)
+        Task.detached { e?.keep(ids) }
+    }
 
     func setRule(_ c: Culprit, _ action: ActorRule.Action, for ids: [UUID]) {
         guard let e = engine else { return }
@@ -233,7 +273,7 @@ final class AppModel: ObservableObject {
             e.setRule(ActorRule(key: c.key, label: c.label, action: action))
             await MainActor.run {
                 if action == .trust { self.keep(ids) }
-                else { self.revert(ids, who: c.label, failed: "已拉黑「\(c.label)」，但这次的改动没能铲掉") }
+                else { self.revert(ids, who: c.label, failed: "已拉黑「\(c.label)」，但这次的改动没能撤回") }
             }
         }
     }
@@ -285,7 +325,13 @@ final class AppModel: ObservableObject {
     }
 }
 
-func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+/// "~/…" for the watched home, which is the real one unless POOP_HOME points elsewhere.
+func short(_ path: String) -> String {
+    if let home = ProcessInfo.processInfo.environment["POOP_HOME"], path == home || path.hasPrefix(home + "/") {
+        return "~" + path.dropFirst(home.count)
+    }
+    return (path as NSString).abbreviatingWithTildeInPath
+}
 func reveal(_ path: String) {
     var p = path
     while !FileManager.default.fileExists(atPath: p), p.count > 1 { p = (p as NSString).deletingLastPathComponent }

@@ -293,8 +293,10 @@ public final class Engine: @unchecked Sendable {
             return (Set(a.keys).union(b.keys).sorted().compactMap { id in
                 let x = a[id], y = b[id]
                 guard x?.digest != y?.digest, let i = y ?? x else { return nil }
+                // A switch flipped in place is the whole story; say so rather than just "modified".
+                let flip = x != nil && y != nil && (x!.off ?? false) != (y!.off ?? false) ? (y!.off == true ? "（停用）" : "（重新启用）") : ""
                 return Change(id: id, verb: x == nil ? .added : y == nil ? .removed : .modified, category: i.category,
-                              summary: i.summary, keyPath: i.keyPath, evidence: i.evidence)
+                              summary: i.summary + flip, keyPath: i.keyPath, evidence: i.evidence)
             }, [])
         case .text:
             if old.exists == new.exists && old.digest == new.digest { return ([], []) }
@@ -382,6 +384,199 @@ public final class Engine: @unchecked Sendable {
             for i in saved.incidents.indices where ids.contains(saved.incidents[i].id) { saved.incidents[i].status = .kept }
             persist(); publish()
         }
+    }
+
+    /// Takes 保留 back: the story is pending again.
+    public func unkeep(_ ids: [UUID]) {
+        queue.sync {
+            for i in saved.incidents.indices where ids.contains(saved.incidents[i].id) && saved.incidents[i].status == .kept { saved.incidents[i].status = .pending }
+            persist(); publish()
+        }
+    }
+
+    // MARK: Fixes the user applied from a check
+
+    public struct FixRecord: Codable, Identifiable, Sendable {
+        public var id: String          // the finding's id
+        public var path: String
+        public var title: String
+        public var time: Date
+        var backup: String
+        var after: String
+    }
+
+    private var fixFile: String { store.dir + "/fixes.json" }
+    public func fixes() -> [FixRecord] {
+        queue.sync { FileManager.default.contents(atPath: fixFile).flatMap { try? JSONDecoder().decode([FixRecord].self, from: $0) } ?? [] }
+    }
+    private func saveFixes(_ list: [FixRecord]) throws {
+        try JSONEncoder().encode(list).write(to: URL(fileURLWithPath: fixFile), options: .atomic)
+    }
+
+    /// Applies one proposed edit, only if the text it was based on is still there exactly once.
+    /// The original is kept, and our own write is absorbed so it never shows up as an intrusion.
+    public func apply(_ f: Finding) throws -> FixRecord {
+        guard let edit = f.edit else { throw PoopError("这一条没有可以直接应用的修改") }
+        return try queue.sync {
+            let fm = FileManager.default
+            guard let current = fm.contents(atPath: f.path) else { throw PoopError("文件已经不在了") }
+            var text = String(decoding: current, as: UTF8.self)
+            if edit.old.isEmpty {
+                if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+                text += edit.new
+            } else {
+                guard let r = text.range(of: edit.old), text.range(of: edit.old, range: r.upperBound..<text.endIndex) == nil else {
+                    throw PoopError("原文已经变了，请重新体检")
+                }
+                text.replaceSubrange(r, with: edit.new)
+            }
+            let dir = store.dir + "/fixes"
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let backup = UUID().uuidString
+            try current.write(to: URL(fileURLWithPath: dir + "/" + backup))
+            let data = Data(text.utf8)
+            try write(data, f.path)
+            absorb(f.path)
+            let rec = FixRecord(id: f.id, path: f.path, title: f.title, time: Date(), backup: backup, after: sha(data))
+            var list = (fm.contents(atPath: fixFile).flatMap { try? JSONDecoder().decode([FixRecord].self, from: $0) } ?? []).filter { $0.id != f.id }
+            list.insert(rec, at: 0)
+            try saveFixes(Array(list.prefix(200)))
+            return rec
+        }
+    }
+
+    /// Puts the file back as it was, unless it was edited again since.
+    public func undoFix(_ id: String) throws {
+        try queue.sync {
+            let fm = FileManager.default
+            var list = fm.contents(atPath: fixFile).flatMap { try? JSONDecoder().decode([FixRecord].self, from: $0) } ?? []
+            guard let i = list.firstIndex(where: { $0.id == id }) else { throw PoopError("找不到这次修改的记录") }
+            let r = list[i], box = store.dir + "/fixes/" + r.backup
+            guard fm.contents(atPath: r.path).map(sha) == r.after else { throw Self.conflict }
+            guard let old = fm.contents(atPath: box) else { throw PoopError("没有备份，无法还原") }
+            try write(old, r.path)
+            absorb(r.path)
+            try? fm.removeItem(atPath: box)
+            list.remove(at: i)
+            try saveFixes(list)
+        }
+    }
+
+    // MARK: Removing things the user chose
+
+    public struct RemovalRecord: Codable, Identifiable, Sendable {
+        public struct File: Codable, Sendable { var path: String; var backup: String; var after: String }
+        public struct Moved: Codable, Sendable { var from: String; var to: String }
+        public var id: UUID
+        public var title: String
+        public var time: Date
+        public var refs: [ItemRef]
+        public var mode: EditMode?   // nil in records written before there was a choice: a delete
+        var files: [File]
+        var moved: [Moved]
+    }
+
+    private var removalFile: String { store.dir + "/removals.json" }
+    private func loadRemovals() -> [RemovalRecord] {
+        FileManager.default.contents(atPath: removalFile).flatMap { try? JSONDecoder().decode([RemovalRecord].self, from: $0) } ?? []
+    }
+    public func removals() -> [RemovalRecord] { queue.sync { loadRemovals() } }
+
+    /// Where each of these config item ids is currently defined, among files under the given folders.
+    public func locate(_ ids: Set<String>, under prefixes: [String]) -> [ItemRef] {
+        queue.sync {
+            saved.baseline.flatMap { path, s in
+                prefixes.contains(where: { path.hasPrefix($0) }) ? s.items.filter { ids.contains($0.id) }.map { ItemRef(path: path, item: $0.id) } : []
+            }.sorted { ($0.path, $0.item ?? "") < ($1.path, $1.item ?? "") }
+        }
+    }
+
+    /// Takes the items out. Every file is backed up first and folders are moved into the store, never deleted;
+    /// nothing is written until every change has been worked out, and a failure part way puts back what was done.
+    public func remove(_ refs: [ItemRef], title: String, mode: EditMode = .delete) throws -> RemovalRecord {
+        guard !refs.isEmpty else { throw PoopError("没有选中可以\(mode.title)的项") }
+        guard refs.allSatisfy({ $0.supports(mode) }) else { throw PoopError("其中有不能在这里\(mode.title)的项") }
+        return try queue.sync {
+            let fm = FileManager.default, id = UUID()
+            let box = store.dir + "/removed/" + id.uuidString
+            var plans: [(path: String, old: Data, new: Data)] = []
+            for (path, list) in Dictionary(grouping: refs.filter { $0.entry == nil }, by: \.path) {
+                guard let t = rules.target(for: path), let current = fm.contents(atPath: path) else { throw PoopError("\((path as NSString).abbreviatingWithTildeInPath) 已经不在了") }
+                let ids = list.compactMap(\.item)
+                let new: Data
+                switch t.kind {
+                case .json: new = try Removal.json(current, path: path, ids: ids, mode: mode)
+                case .toml: new = Data(try Removal.toml(String(decoding: current, as: UTF8.self), ids: ids, mode: mode).utf8)
+                default: throw PoopError("\((path as NSString).lastPathComponent) 里的内容不能在这里移除")
+                }
+                plans.append((path, current, new))
+            }
+            let entries = refs.filter { $0.entry != nil }
+            for r in entries where Self.fingerprint(r.path + "/" + r.entry!) == nil { throw PoopError("\(r.entry!) 已经不在了") }
+
+            try fm.createDirectory(atPath: box, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            var rec = RemovalRecord(id: id, title: title, time: Date(), refs: refs, mode: mode, files: [], moved: [])
+            do {
+                for (i, p) in plans.enumerated() {
+                    let backup = "file-\(i)"
+                    try p.old.write(to: URL(fileURLWithPath: box + "/" + backup))
+                    try write(p.new, p.path)
+                    rec.files.append(.init(path: p.path, backup: backup, after: sha(p.new)))
+                }
+                for (i, r) in entries.enumerated() {
+                    let from = r.path + "/" + r.entry!, to = box + "/entry-\(i)-" + r.entry!
+                    try fm.moveItem(atPath: from, toPath: to)
+                    rec.moved.append(.init(from: from, to: to))
+                }
+            } catch {
+                try? putBack(rec)
+                for p in Set(refs.map(\.path)) { absorb(p) }
+                throw error
+            }
+            for p in Set(refs.map(\.path)) { absorb(p) }
+            var list = loadRemovals()
+            list.insert(rec, at: 0)
+            try JSONEncoder().encode(Array(list.prefix(200))).write(to: URL(fileURLWithPath: removalFile), options: .atomic)
+            publish()
+            return rec
+        }
+    }
+
+    /// Puts everything back, unless something was changed again since; then nothing is touched.
+    public func undoRemoval(_ id: UUID) throws {
+        try queue.sync {
+            var list = loadRemovals()
+            guard let i = list.firstIndex(where: { $0.id == id }) else { throw PoopError("找不到这次移除的记录") }
+            let r = list[i], fm = FileManager.default
+            for f in r.files where fm.contents(atPath: f.path).map(sha) != f.after { throw Self.conflict }
+            for m in r.moved where fm.fileExists(atPath: m.from) || Self.fingerprint(m.to) == nil { throw Self.conflict }
+            try putBack(r)
+            for p in Set(r.refs.map(\.path)) { absorb(p) }
+            try? fm.removeItem(atPath: store.dir + "/removed/" + id.uuidString)
+            list.remove(at: i)
+            try JSONEncoder().encode(list).write(to: URL(fileURLWithPath: removalFile), options: .atomic)
+            publish()
+        }
+    }
+
+    private func putBack(_ r: RemovalRecord) throws {
+        let fm = FileManager.default, box = store.dir + "/removed/" + r.id.uuidString
+        for f in r.files {
+            guard let old = fm.contents(atPath: box + "/" + f.backup) else { throw PoopError("没有备份，无法还原") }
+            try write(old, f.path)
+        }
+        for m in r.moved { try fm.moveItem(atPath: m.to, toPath: m.from) }
+    }
+
+    /// Our own write: take it into the baseline of whatever target covers the path.
+    private func absorb(_ path: String) {
+        for p in [path, realPath(path)] {
+            guard let (t, _) = index.match(p) else { continue }
+            if let now = read(t, old: saved.baseline[t.path] ?? .absent) { saved.baseline[t.path] = now }
+            lastSeen[t.path] = Date()
+            dirty[t] = nil
+        }
+        persist()
     }
 
     public func setRule(_ rule: ActorRule) {
@@ -521,21 +716,35 @@ public final class Engine: @unchecked Sendable {
     public func inventory() -> [InventoryGroup] {
         queue.sync {
             var groups: [String: InventoryGroup] = [:]
-            func add(_ c: Category, _ summary: String, _ source: String?, _ path: String, missing: String? = nil) {
+            func add(_ c: Category, _ summary: String, _ source: String?, _ path: String, missing: String? = nil, ref: ItemRef? = nil, off: Bool? = nil) {
                 let key = c.rawValue + summary
                 groups[key, default: InventoryGroup(category: c, summary: summary, source: source, paths: [])].paths.append(path)
+                if let off { groups[key]!.offs.append(off) }
+                if let ref { groups[key]!.refs.append(ref) }
                 if let missing { groups[key]!.dead[path] = missing }
             }
             for (path, s) in saved.baseline {
                 guard let t = rules.target(for: path) else { continue }
-                for i in s.items { add(i.category, i.summary, Culprit.clue(i.evidence), path, missing: Liveness.missing(i, home: rules.home)) }
+                for i in s.items {
+                    add(i.category, i.summary, Culprit.clue(i.evidence), path, missing: Liveness.missing(i, home: rules.home), ref: ItemRef(path: path, item: i.id), off: i.off)
+                }
                 for (name, e) in s.entries {
                     let p = path + "/" + name
-                    add(t.category, name, e.link.flatMap(Culprit.appName), path, missing: isSymlink(p) && Liveness.gone(p) ? e.link : nil)
+                    add(t.category, name, e.link.flatMap(Culprit.appName), path, missing: isSymlink(p) && Liveness.gone(p) ? e.link : nil,
+                        ref: ItemRef(path: path, entry: name))
                 }
                 if t.kind == .text, s.exists, t.category == .prompt, text(s).contains(where: { !$0.isEmpty }) {
                     add(.prompt, (path as NSString).lastPathComponent, nil, path)
                 }
+            }
+            // One plugin, one row: the plugin manager's "installed" record folds into the switch that turns it on.
+            for (key, g) in groups where g.category == .plugin && g.summary.hasPrefix("已安装插件 ") {
+                let into = Category.plugin.rawValue + "插件 " + g.summary.dropFirst("已安装插件 ".count)
+                guard groups[into] != nil else { continue }
+                groups[into]!.paths += g.paths
+                groups[into]!.refs += g.refs
+                groups[into]!.dead.merge(g.dead) { a, _ in a }
+                groups[key] = nil
             }
             return groups.values.map { g in var g = g; g.paths.sort(); return g }
                 .sorted { ($0.category.rawValue, -$0.paths.count, $0.summary) < ($1.category.rawValue, -$1.paths.count, $1.summary) }

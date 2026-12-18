@@ -72,7 +72,15 @@ public struct InventoryGroup: Identifiable, Sendable {
     public var paths: [String]
     /// Places where it no longer works, with what is missing there.
     public var dead: [String: String] = [:]
+    /// Exactly where it lives, one per path, for removing it.
+    public var refs: [ItemRef] = []
+    /// Whether each config item behind it is switched off; empty for folder entries and prose.
+    public var offs: [Bool] = []
     public var id: String { category.rawValue + summary }
+    public var removable: Bool { !refs.isEmpty && refs.allSatisfy(\.removable) }
+    /// Has an on/off switch the agent itself honours.
+    public var switchable: Bool { refs.contains { $0.supports(.disable) } }
+    public var off: Bool { !offs.isEmpty && offs.allSatisfy { $0 } }
 }
 
 struct Saved: Codable {

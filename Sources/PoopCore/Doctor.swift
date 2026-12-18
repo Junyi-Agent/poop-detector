@@ -17,7 +17,7 @@ public struct ContextUnit: Codable, Identifiable, Sendable {
     public enum Verdict: String, Codable, Sendable {
         case remove, watch, keep, none
         public var title: String {
-            switch self { case .remove: "建议卸载"; case .watch: "再看看"; case .keep: "保留"; case .none: "—" }
+            switch self { case .remove: "建议移除"; case .watch: "待评估"; case .keep: "保留"; case .none: "—" }
         }
     }
     public struct Part: Codable, Identifiable, Sendable {
@@ -35,7 +35,8 @@ public struct ContextUnit: Codable, Identifiable, Sendable {
     public var name: String
     public var tokens: Int?          // in its latest session; nil when the logs do not say
     public var loaded = 0            // sessions that carried it
-    public var uses = 0
+    public var uses = 0              // calls, counted across subagents too
+    public var usedIn = 0            // sessions that used it; can pass `loaded` when some sessions never logged their listing
     public var lastUsed: Date?
     public var hookErrors = 0
     public var parts: [Part] = []
@@ -206,11 +207,15 @@ public struct Doctor: Sendable {
 
         var owners: [String: String] = [:]
         // Newest first, so the first session to carry a unit defines its present cost.
-        for s in main.sorted(by: { $0.time > $1.time }) {
+        let isMain = all.map { !$0.isSub && !$0.parts.isEmpty }
+        var loadedIn: [String: Set<Int>] = [:], usedBy: [String: Set<Int>] = [:]
+        for i in all.indices.filter({ isMain[$0] }).sorted(by: { all[$0].time > all[$1].time }) {
+            let s = all[i]
             var here: [String: [(String, SessionFacts.Part)]] = [:]
             for (key, part) in s.parts { if let o = owner(key, part) { owners[key] = o; here[o, default: []].append((key, part)) } }
             for (o, parts) in here {
                 units[o]!.loaded += 1
+                loadedIn[o, default: []].insert(i)
                 if units[o]!.tokens == nil {
                     units[o]!.tokens = parts.reduce(0) { $0 + $1.1.tokens }
                     units[o]!.path = units[o]!.path ?? (units[o]!.kind == .prompt ? parts[0].1.path : nil)
@@ -222,7 +227,7 @@ public struct Doctor: Sendable {
         }
         // Forked and resumed sessions copy old lines, so count each call once.
         var counted = Set<String>()
-        for s in all {
+        for (i, s) in all.enumerated() {
             for (cmd, n) in s.hookErrors { if let o = owner("hook:" + cmd, nil) { units[o]!.hookErrors += n } }
             for use in s.uses where counted.insert(use.id).inserted {
                 let bare = use.key.hasPrefix("skill:") && !use.key.contains("/")
@@ -230,9 +235,15 @@ public struct Doctor: Sendable {
                 guard let o = owners[use.key] ?? (bare && owners[use.key] == nil && disk.skills[String(use.key.dropFirst(6))] == nil && !use.key.dropFirst(6).contains(":")
                     ? nil : owner(use.key, nil)) else { continue }
                 units[o]!.uses += 1
+                usedBy[o, default: []].insert(i)
                 if let t = use.time { units[o]!.lastUsed = max(units[o]!.lastUsed ?? .distantPast, t) }
                 if let i = units[o]!.parts.firstIndex(where: { $0.id == use.key }) { units[o]!.parts[i].uses += 1 }
             }
+        }
+        // A session that called it had it loaded, even when the listing was deferred or compacted away.
+        for (o, used) in usedBy {
+            units[o]!.loaded += used.filter { isMain[$0] && !(loadedIn[o]?.contains($0) ?? false) }.count
+            units[o]!.usedIn = used.count
         }
         mergeProjectPrompts(agent, &units, main: main)
         // Claude Code keeps its own last-used dates, reaching further back than the logs.

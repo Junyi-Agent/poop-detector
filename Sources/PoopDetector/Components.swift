@@ -29,34 +29,33 @@ extension PoopCore.Category {
     }
 }
 
-/// The culprit's own icon when the app is installed; otherwise a symbol that says how sure we are.
+/// The culprit's own icon when the app is installed. No stand-in letters or tiles: without a real icon the name leads.
+/// A list where some rows have icons passes `keepColumn` so the names still line up.
 struct ActorIcon: View {
     let name: String
-    var confirmed = true
     var size: CGFloat = 28
     var symbol: String?
-    @MainActor private static var cache: [String: NSImage?] = [:]
 
     var body: some View {
         if let image = Self.icon(name) {
             Image(nsImage: image).resizable().frame(width: size, height: size).accessibilityHidden(true)
+        } else if let s = symbol ?? Self.fallback(name) {
+            Image(systemName: s).font(.system(size: size * 0.6)).foregroundStyle(.secondary)
+                .frame(width: size, height: size).accessibilityHidden(true)
         } else {
-            Group {
-                if let s = symbol ?? fallback { Image(systemName: s).font(.system(size: size * 0.5, weight: .medium)) }
-                else { Text(name.prefix(1).uppercased()).font(.system(size: size * 0.5, weight: .semibold, design: .rounded)) }
-            }
-                .foregroundStyle(.secondary)
-                .frame(width: size, height: size)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: size * 0.24))
-                .accessibilityHidden(true)
+            Color.clear.frame(width: size, height: size)
         }
     }
 
-    /// nil means: use the first letter.
-    private var fallback: String? {
-        if name.hasPrefix("你在终端") { return "terminal" }
-        return confirmed ? nil : "questionmark"
+    /// Only "you, in a terminal" has a mark that says something by itself.
+    static func fallback(_ name: String) -> String? { name.hasPrefix("你在终端") ? "terminal" : nil }
+
+    /// Whether this name would show anything at all.
+    @MainActor static func shows(_ name: String, symbol: String? = nil) -> Bool {
+        icon(name) != nil || symbol != nil || fallback(name) != nil
     }
+
+    @MainActor private static var cache: [String: NSImage?] = [:]
 
     @MainActor static func icon(_ name: String) -> NSImage? {
         if let hit = cache[name] { return hit }
@@ -78,6 +77,13 @@ struct Certainty: View {
                 .symbolRenderingMode(.palette).foregroundStyle(.white, Color.doubt)
                 .foregroundStyle(.secondary)
         }
+    }
+}
+
+extension String {
+    /// "1 个 Skill" stays on one line: no break between the number, 个 and the noun.
+    var keepingCounts: String {
+        replacing(#/(\d+) 个( ?)/#) { m in "\(m.1)\u{00A0}个" + (m.2.isEmpty ? "\u{2060}" : "\u{00A0}") }
     }
 }
 

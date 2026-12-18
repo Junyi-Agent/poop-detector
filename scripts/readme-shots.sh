@@ -6,7 +6,7 @@ tmp=$(mktemp -d /tmp/readmeshots.XXXX)
 trap 'rm -rf "$tmp"' EXIT
 scripts/shots.sh "$tmp" >/dev/null
 mkdir -p docs/screenshots
-for pair in menu:menu checkup:checkup feed-diff:feed context-origin:context inventory-off:inventory; do
+for pair in checkup:checkup; do
   for mode in light dark; do
     src="$tmp/demo/${pair%%:*}-$mode.png" dst="docs/screenshots/${pair#*:}-$mode.png"
     cp "$src" "$dst"
